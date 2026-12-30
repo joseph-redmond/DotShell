@@ -105,7 +105,7 @@ public static class CatalogFeedParser
                 {
                     Name = name,
                     FeedUrl = ChildValue(docset, "feed") ?? ChildValue(docset, "url") ?? feedUrl,
-                    ArchiveUrl = ChildValue(docset, "archive") ?? ChildValue(docset, "download"),
+                    ArchiveUrl = ResolveHttpUrl(ChildValue(docset, "archive") ?? ChildValue(docset, "download"), feedUrl),
                     Version = ChildValue(docset, "version"),
                     Description = ChildValue(docset, "description"),
                 });
@@ -126,7 +126,7 @@ public static class CatalogFeedParser
         {
             Name = name ?? "unknown",
             FeedUrl = feedUrl,
-            ArchiveUrl = urls.FirstOrDefault(),
+            ArchiveUrl = ResolveHttpUrl(urls.FirstOrDefault(), feedUrl),
             Version = ChildValue(entry, "version"),
             Description = ChildValue(entry, "description") ?? ChildValue(entry, "other"),
         };
@@ -149,15 +149,25 @@ public static class CatalogFeedParser
         string? feed = GetString(item, "feed") ?? GetString(item, "feedUrl") ?? GetString(item, "url") ?? feedUrl;
         if (item.TryGetProperty("urls", out JsonElement urls) && urls.ValueKind == JsonValueKind.Array)
         {
-            string? first = urls.EnumerateArray().Select(e => e.GetString()).FirstOrDefault(s => !string.IsNullOrWhiteSpace(s));
-            feed ??= first;
-            if (first is not null && first.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+            string[] links = urls.EnumerateArray()
+                .Where(e => e.ValueKind == JsonValueKind.String)
+                .Select(e => e.GetString()!)
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .ToArray();
+            string? feedLink = links.FirstOrDefault(IsXmlUrl);
+            if (feedLink is not null)
             {
-                feed = first;
+                feed = ResolveHttpUrl(feedLink, feedUrl);
             }
-            else
+
+            // The Zeal catalog has a relative "archive" filename and absolute
+            // download mirrors in "urls". Prefer a mirror to the catalog URL.
+            if (ResolveHttpUrl(archive, null) is null)
             {
-                archive ??= first;
+                string? mirror = links.Where(link => !IsXmlUrl(link))
+                    .Select(link => ResolveHttpUrl(link, null))
+                    .FirstOrDefault(link => link is not null);
+                archive = mirror ?? archive ?? links.FirstOrDefault(link => !IsXmlUrl(link));
             }
         }
 
@@ -165,10 +175,39 @@ public static class CatalogFeedParser
         {
             Name = name,
             FeedUrl = feed,
-            ArchiveUrl = archive,
+            ArchiveUrl = ResolveHttpUrl(archive, feedUrl),
             Version = GetString(item, "version"),
             Description = GetString(item, "description") ?? GetString(item, "title"),
         };
+    }
+
+    private static bool IsXmlUrl(string value)
+    {
+        string path = value.Split('?', '#')[0];
+        return path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? ResolveHttpUrl(string? value, string? baseUrl)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        if (Uri.TryCreate(value, UriKind.Absolute, out Uri? absolute)
+            && (absolute.Scheme == Uri.UriSchemeHttps || absolute.Scheme == Uri.UriSchemeHttp))
+        {
+            return absolute.AbsoluteUri;
+        }
+
+        if (Uri.TryCreate(baseUrl, UriKind.Absolute, out Uri? baseUri)
+            && Uri.TryCreate(baseUri, value, out Uri? resolved)
+            && (resolved.Scheme == Uri.UriSchemeHttps || resolved.Scheme == Uri.UriSchemeHttp))
+        {
+            return resolved.AbsoluteUri;
+        }
+
+        return null;
     }
 
     private static string? GetString(JsonElement element, string name)

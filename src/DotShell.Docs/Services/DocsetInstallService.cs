@@ -59,12 +59,18 @@ public sealed class DocsetInstallService
             resolvedName = GuessNameFromUrl(url);
         }
 
+        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? archiveUri)
+            || (archiveUri.Scheme != Uri.UriSchemeHttps && archiveUri.Scheme != Uri.UriSchemeHttp))
+        {
+            throw new ArgumentException("The docset archive URL must be an absolute HTTP or HTTPS URL. Use -LocalPath for a local archive.", nameof(archiveUrl));
+        }
+
         EnsureNotInstalledOrForce(resolvedName, force);
 
         string tempFile = Path.Combine(Path.GetTempPath(), "dotshell-docset-" + Guid.NewGuid().ToString("N") + GuessExtension(url));
         try
         {
-            _client.DownloadFile(new Uri(url, UriKind.Absolute), tempFile);
+            _client.DownloadFile(archiveUri, tempFile);
             string extracted = _extractor.Extract(tempFile, userStore);
             MaybeRename(extracted, resolvedName, userStore);
             return _discovery.GetRequired(resolvedName);

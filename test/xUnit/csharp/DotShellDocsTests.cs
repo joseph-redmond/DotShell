@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Formats.Tar;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -396,6 +397,51 @@ namespace PSTests.Parallel
             Assert.Equal("Nix", entry.Name);
             Assert.Equal("https://example.test/nix.tgz", entry.ArchiveUrl);
             Assert.Equal("2.0", entry.Version);
+        }
+
+        [Fact]
+        public static void InstallByNameUsesZealArchiveMirror()
+        {
+            lock (EnvLock)
+            {
+                string root = DocsetFixture.TempDir();
+                string previous = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+                Environment.SetEnvironmentVariable("XDG_DATA_HOME", root);
+                try
+                {
+                    const string mirror = "https://kapeli.com/feeds/zzz/user_contributed/build/Zig/Zig.tgz";
+                    var client = new FakeDocsetCatalogClient();
+                    client.Strings[DocsetCatalogService.DefaultCatalogUrl] = """
+                        [{"name":"Zig","archive":"Zig.tgz","urls":["https://kapeli.com/feeds/zzz/user_contributed/build/Zig/Zig.tgz"]}]
+                        """;
+                    using var bytes = new MemoryStream();
+                    using (var gzip = new GZipStream(bytes, CompressionMode.Compress, leaveOpen: true))
+                    using (var tar = new TarWriter(gzip, leaveOpen: true))
+                    using (var plist = new MemoryStream(Encoding.UTF8.GetBytes(DocsetFixture.SamplePlist("Zig", "zig", "zig"))))
+                    {
+                        tar.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "Zig.docset/Contents/Info.plist") { DataStream = plist });
+                    }
+                    client.Files[mirror] = bytes.ToArray();
+                    var discovery = new DocsetDiscoveryService(new SqliteCliDocsetIndexReader());
+                    var service = new DocsetInstallService(client, new SafeDocsetArchiveExtractor(), new DocsetCatalogService(client), discovery);
+                    DotDocset installed = service.Install("Zig", null, null, force: false);
+                    Assert.Equal("Zig", installed.Name);
+                    Assert.Contains(mirror, client.Requested);
+                }
+                finally
+                {
+                    Environment.SetEnvironmentVariable("XDG_DATA_HOME", previous);
+                    Directory.Delete(root, recursive: true);
+                }
+            }
+        }
+
+        [Fact]
+        public static void CatalogResolvesRelativeArchiveAgainstFeed()
+        {
+            DotDocsetCatalogEntry entry = Assert.Single(CatalogFeedParser.Parse(
+                "<entry><url>archives/zig.tgz</url></entry>", "https://example.test/feeds/zig.xml"));
+            Assert.Equal("https://example.test/feeds/archives/zig.tgz", entry.ArchiveUrl);
         }
 
         [Fact]
